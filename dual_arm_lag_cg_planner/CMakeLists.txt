@@ -1,12 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
 project(dual_arm_lag_cg_planner)
 
-# ===== Release + 最大優化 =====
-#   單一 .so 架構: 所有 .cpp (含 planner_manager) 編進同一個 .so。
-#   ⚠ 不可用 -march=native: 會讓 Eigen 啟用 AVX (32-byte 對齊),
-#      與 MoveIt 標準編譯 (16-byte 對齊) 在傳遞 Eigen 物件時不一致,
-#      碰撞路徑 regenerate 重建軌跡後於 __libc_free 崩潰。
-#   ✅ 實測: -O3 -DNDEBUG (不含 march=native) 可正常運作, 速度也夠快。
+# ===== Release + maximum optimization =====
+#   Single .so architecture: compile all .cpp files (including planner_manager) into the same .so.
+#   ⚠ Do not use -march=native: it enables AVX in Eigen (32-byte alignment),
+#      which is incompatible with the standard MoveIt build (16-byte alignment) when passing Eigen objects,
+#      causing a crash in __libc_free after collision-path regeneration.
+#   ✅ Tested: -O3 -DNDEBUG (without march=native) works correctly and is sufficiently fast.
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
@@ -16,7 +16,7 @@ endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# ===== 依賴 =====
+# ===== Dependencies =====
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(pluginlib REQUIRED)
@@ -27,10 +27,10 @@ find_package(Eigen3 REQUIRED)
 include_directories(include ${EIGEN3_INCLUDE_DIRS})
 
 # =====================================================================
-# 單一 .so: 核心演算法 + MoveIt 插件全包在一起
-#   cg_solver / avoidance_system / data_io = 核心 (純 Eigen)
-#   planner_manager = MoveIt 插件介面
-#   全部編進同一個 .so, Eigen 物件不跨 .so 邊界
+# Single .so: core algorithm and MoveIt plugin packaged together
+#   cg_solver / avoidance_system / data_io = core (Eigen only)
+#   planner_manager = MoveIt plugin interface
+#   Compile everything into one .so so Eigen objects do not cross .so boundaries
 # =====================================================================
 add_library(${PROJECT_NAME} SHARED
   src/cg_solver.cpp
@@ -47,13 +47,13 @@ ament_target_dependencies(${PROJECT_NAME}
   rclcpp pluginlib moveit_core moveit_msgs Eigen3
 )
 
-# 註冊 plugin 描述檔到 moveit_core
+# Register the plugin description file with moveit_core
 pluginlib_export_plugin_description_file(moveit_core dual_arm_lag_cg_planner.xml)
 
 # =====================================================================
-# 獨立執行檔 + 測試程式 (連同一個 .so, 照常呼叫 AvoidanceSystem)
+# Standalone executable and test program (link the same .so and call AvoidanceSystem as usual)
 # =====================================================================
-# ===== 安裝 =====
+# ===== Installation =====
 install(TARGETS ${PROJECT_NAME}
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib

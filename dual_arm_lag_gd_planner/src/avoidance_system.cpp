@@ -1,13 +1,13 @@
 // =====================================================================
-// avoidance_system.cpp — 第 2 層外層系統實作 (= MATLAB System v3)
+// avoidance_system.cpp — Layer 2 outer system implementation (= MATLAB System v3)
 // =====================================================================
-//   ⚠ MATLAB 1-indexed -> C++ 0-indexed: targets/索引全程 0-indexed,
-//     僅在對應 MATLAB 公式時註明
+//   ⚠ MATLAB 1-indexed -> C++ 0-indexed: targets/indices are 0-indexed throughout,
+//     noted only when referencing MATLAB formulas
 // =====================================================================
 #include "dual_arm_lag_gd_planner/avoidance_system.hpp"
 #include "dual_arm_lag_gd_planner/data_io.hpp"
-#include <filesystem>   // [NEW] export_unified 子目錄
-#include <ctime>        // [NEW] 目錄名時間戳
+#include <filesystem>   // [NEW] export_unified subdirectory
+#include <ctime>        // [NEW] Directory name timestamp
 
 #include <cmath>
 #include <iostream>
@@ -19,39 +19,39 @@ namespace dual_arm_lag_gd_planner
 {
 
 // =====================================================================
-// Clamped Cubic Spline (取代 MATLAB spline 的 clamped 模式)
+// Clamped Cubic Spline (replaces MATLAB spline in clamped mode)
 // =====================================================================
-// [MATLAB] spline(t, [v0, Y, v1], tq): 給端點斜率 -> clamped cubic
-//   標準解法: 解三對角系統求各 knot 二階導 M, 再分段 Hermite 求值
-//   每個維度獨立解 (Y 是 dim x n)
+// [MATLAB] spline(t, [v0, Y, v1], tq): given endpoint slopes -> clamped cubic
+//   Standard solution: solve tridiagonal system for second derivatives M at knots, then evaluate piecewise Hermite interpolation
+//   Solve each dimension independently (Y is dim x n)
 Eigen::MatrixXd AvoidanceSystem::clamped_cubic_spline(const Eigen::VectorXd& t_knots,
                                                       const Eigen::MatrixXd& Y,
                                                       const Eigen::VectorXd& v0,
                                                       const Eigen::VectorXd& v1,
                                                       const Eigen::VectorXd& t_query)
 {
-  const int n   = static_cast<int>(t_knots.size());   // knot 數
-  const int dim = static_cast<int>(Y.rows());          // 維度 (12)
+  const int n   = static_cast<int>(t_knots.size());   // Number of knots
+  const int dim = static_cast<int>(Y.rows());          // Dimension (12)
   const int q   = static_cast<int>(t_query.size());
   Eigen::MatrixXd out(q, dim);
 
-  // 區間長度 h_i = t[i+1]-t[i]
+  // Interval length h_i = t[i+1]-t[i]
   Eigen::VectorXd h(n - 1);
   for (int i = 0; i < n - 1; ++i) h(i) = t_knots(i+1) - t_knots(i);
 
   for (int dd = 0; dd < dim; ++dd) {
-    // y 值
+    // y values
     Eigen::VectorXd y(n);
     for (int i = 0; i < n; ++i) y(i) = Y(dd, i);
 
-    // 解二階導 M (clamped: 已知 y'(0)=v0, y'(end)=v1)
-    // 三對角系統 A*M = rhs (n x n)
+    // Solve for second derivatives M (clamped: given y'(0)=v0, y'(end)=v1)
+    // Tridiagonal system A*M = rhs (n x n)
     Eigen::MatrixXd A = Eigen::MatrixXd::Zero(n, n);
     Eigen::VectorXd rhs = Eigen::VectorXd::Zero(n);
 
     if (n == 2) {
-      // 單段: 直接用兩端點 + 兩端斜率 (Hermite), M 解 2x2
-      // clamped 條件:
+      // Single segment: use both endpoints and slopes directly (Hermite); solve 2x2 system for M
+      // Clamped conditions:
       //   2*h0*M0 + h0*M1 = 6*((y1-y0)/h0 - v0)
       //   h0*M0 + 2*h0*M1 = 6*(v1 - (y1-y0)/h0)
       const double h0 = h(0);
@@ -60,14 +60,14 @@ Eigen::MatrixXd AvoidanceSystem::clamped_cubic_spline(const Eigen::VectorXd& t_k
       rhs(0) = 6.0 * ((y(1)-y(0))/h0 - v0(dd));
       rhs(1) = 6.0 * (v1(dd) - (y(1)-y(0))/h0);
     } else {
-      // 內部節點: 標準二階導連續方程
+      // Interior knots: standard second-derivative continuity equations
       for (int i = 1; i < n - 1; ++i) {
         A(i, i-1) = h(i-1);
         A(i, i)   = 2.0 * (h(i-1) + h(i));
         A(i, i+1) = h(i);
         rhs(i) = 6.0 * ((y(i+1)-y(i))/h(i) - (y(i)-y(i-1))/h(i-1));
       }
-      // clamped 邊界
+      // Clamped boundary
       A(0,0) = 2.0*h(0); A(0,1) = h(0);
       rhs(0) = 6.0 * ((y(1)-y(0))/h(0) - v0(dd));
       A(n-1, n-2) = h(n-2); A(n-1, n-1) = 2.0*h(n-2);
@@ -76,16 +76,16 @@ Eigen::MatrixXd AvoidanceSystem::clamped_cubic_spline(const Eigen::VectorXd& t_k
 
     Eigen::VectorXd M = A.colPivHouseholderQr().solve(rhs);
 
-    // 分段求值
+    // Piecewise evaluation
     for (int k = 0; k < q; ++k) {
       const double tq = t_query(k);
-      // 找區間 i: t[i] <= tq <= t[i+1]
+      // Find interval i: t[i] <= tq <= t[i+1]
       int i = 0;
       while (i < n - 2 && tq > t_knots(i+1)) ++i;
       const double hi = h(i);
       const double a  = (t_knots(i+1) - tq) / hi;
       const double b  = (tq - t_knots(i)) / hi;
-      // 三次樣條公式
+      // Cubic spline formula
       const double val = a*y(i) + b*y(i+1)
         + ((a*a*a - a)*M(i) + (b*b*b - b)*M(i+1)) * (hi*hi) / 6.0;
       out(k, dd) = val;
@@ -95,7 +95,7 @@ Eigen::MatrixXd AvoidanceSystem::clamped_cubic_spline(const Eigen::VectorXd& t_k
 }
 
 // =====================================================================
-// 建構函數 (= MATLAB System v3 建構函數)
+// Constructor (= MATLAB System v3 constructor)
 // =====================================================================
 AvoidanceSystem::AvoidanceSystem(const Eigen::MatrixXd& A_waypoints,
                                  const Eigen::MatrixXd& B_waypoints,
@@ -115,15 +115,15 @@ AvoidanceSystem::AvoidanceSystem(const Eigen::MatrixXd& A_waypoints,
     smooth_w_(smooth_w), smooth_w_H_(smooth_w_H),
     smooth_w_T_(smooth_w_T), smooth_w_neighbor_(smooth_w_neighbor)
 {
-  // [輸出即時化] 關閉 std::cout 緩衝, 確保 [Init]/[Outer] 等訊息在
-  //   MoveIt (非終端機環境) 下也立即印出, 不被緩衝累積 (避免「有時不印」)
+  // [Immediate output] Disable std::cout buffering so messages such as [Init]/[Outer]
+  //   are printed immediately even in MoveIt (non-terminal environment), avoiding intermittent missing output
   std::cout << std::unitbuf;
 
-  // [MATLAB] base: A 臂 Ty(700)Rz(180), B 臂 Ty(-700)Rz(0)
+  // [MATLAB] base: arm A Ty(700)Rz(180), arm B Ty(-700)Rz(0)
   robotA_base_ = GdSolver::make_translation('y', 700) * GdSolver::make_rotation('z', 180);
   robotB_base_ = GdSolver::make_translation('y', -700) * GdSolver::make_rotation('z', 0);
 
-  // STEP_MAX_DEG_ 維持預設 (本批未開放為參數)
+  // STEP_MAX_DEG_ retains its default (not exposed as a parameter in this version)
   STEP_MAX_DEG_ = 0.5;
 
   generate_initial_trajectory();
@@ -171,7 +171,7 @@ void AvoidanceSystem::generate_initial_trajectory()
 }
 
 // =====================================================================
-// check_collision (B 方案: 動態探 D 長度)
+// check_collision (option B: dynamically determine D length)
 // =====================================================================
 void AvoidanceSystem::check_collision(const Trajectory& traj,
                                       Eigen::VectorXd& path_D_max, bool& is_collision,
@@ -179,8 +179,8 @@ void AvoidanceSystem::check_collision(const Trajectory& traj,
 {
   const int T = static_cast<int>(traj.time.size());
 
-  // [MATLAB] 先算第 1 步取 D 長度 (用 calc_df_bubble_ver1 mode=3 全約束)
-  //   C++ 用 GdSolver 的 FK+calc_df+mask 走一次, 取得 num_D
+  // [MATLAB] Compute the first step to obtain D length (calc_df_bubble_ver1 mode=3, all constraints)
+  //   C++ runs GdSolver FK+calc_df+mask once to obtain num_D
   auto compute_step_D = [&](int t) -> Eigen::VectorXd {
     double Ja[6], Jb[6];
     for (int j = 0; j < 6; ++j) { Ja[j] = traj.posA(t, j); Jb[j] = traj.posB(t, j); }
@@ -189,7 +189,7 @@ void AvoidanceSystem::check_collision(const Trajectory& traj,
     GdSolver::robot_arm_bubble_RA605(robotB_base_, Jb, bB, rB, eeB);
     Eigen::MatrixXd sj = GdSolver::calc_df(rA, rB, bA, bB);   // 16x18
     auto mask = GdSolver::get_collision_masks();
-    // column-major 取 mask 內元素 (與 gd_solver 一致)
+    // Extract masked elements in column-major order (consistent with gd_solver)
     std::vector<double> vals;
     for (int col = 0; col < 18; ++col)
       for (int row = 0; row < 16; ++row)
@@ -206,7 +206,7 @@ void AvoidanceSystem::check_collision(const Trajectory& traj,
   allD.row(0) = D0.transpose();
   for (int t = 1; t < T; ++t) allD.row(t) = compute_step_D(t).transpose();
 
-  path_D_max = allD.rowwise().maxCoeff();   // (T) 每步 max
+  path_D_max = allD.rowwise().maxCoeff();   // (T) maximum per step
 
   const double thr = danger_threshold_ + collision_tolerance_;   // 0.5
   is_collision = (path_D_max.array() >= thr).any();
@@ -215,11 +215,11 @@ void AvoidanceSystem::check_collision(const Trajectory& traj,
 }
 
 // =====================================================================
-// find_collision_targets: 找最危險段 + 5 個特徵點 (0-indexed)
+// find_collision_targets: find the most dangerous segment and 5 characteristic points (0-indexed)
 // =====================================================================
 CollisionIndices AvoidanceSystem::find_collision_targets(const Eigen::VectorXd& path_D) const
 {
-  const double threshold = danger_threshold_;   // [MATLAB] 用 0.4 (非 +tol)
+  const double threshold = danger_threshold_;   // [MATLAB] Use 0.4 (without +tol)
   const int n = static_cast<int>(path_D.size());
 
   // [MATLAB] all_danger_indices = find(path_D >= threshold) (0-indexed)
@@ -227,14 +227,14 @@ CollisionIndices AvoidanceSystem::find_collision_targets(const Eigen::VectorXd& 
   for (int i = 0; i < n; ++i)
     if (path_D(i) >= threshold) danger.push_back(i);
 
-  std::vector<int> index;   // 最危險段的索引集
+  std::vector<int> index;   // Index set of the most dangerous segment
   if (danger.empty()) {
-    // [MATLAB] 全低於閾值 -> 取 max 單點
+    // [MATLAB] If all below threshold -> take the single maximum point
     int mx = 0;
     for (int i = 1; i < n; ++i) if (path_D(i) > path_D(mx)) mx = i;
     index.push_back(mx);
   } else {
-    // [MATLAB] 用 diff>1 拆連續段, 挑最危險段
+    // [MATLAB] Split contiguous segments using diff>1 and select the most dangerous one
     std::vector<int> seg_starts, seg_ends;
     seg_starts.push_back(0);
     for (size_t k = 0; k + 1 < danger.size(); ++k)
@@ -260,14 +260,14 @@ CollisionIndices AvoidanceSystem::find_collision_targets(const Eigen::VectorXd& 
   int Max_idx = index[0];
   for (int idx : index) if (path_D(idx) > Max_val) { Max_val = path_D(idx); Max_idx = idx; }
 
-  // [MATLAB] q1: minidx..Max_idx-1 找 D 接近 (threshold+Max_val)/2
+  // [MATLAB] q1: search minidx..Max_idx-1 for D closest to (threshold+Max_val)/2
   double mean_err = std::numeric_limits<double>::infinity();
   int q1_idx = (minidx + Max_idx) / 2;
   for (int it = minidx; it <= Max_idx - 1; ++it) {
     double val = std::abs(path_D(it) - (threshold + Max_val) / 2.0);
     if (val < mean_err) { q1_idx = it; mean_err = val; }
   }
-  // [MATLAB] q3: maxidx..Max_idx+1 反向掃
+  // [MATLAB] q3: scan maxidx..Max_idx+1 in reverse
   mean_err = std::numeric_limits<double>::infinity();
   int q3_idx = (Max_idx + maxidx) / 2;
   for (int it = maxidx; it >= Max_idx + 1; --it) {
@@ -275,7 +275,7 @@ CollisionIndices AvoidanceSystem::find_collision_targets(const Eigen::VectorXd& 
     if (val < mean_err) { q3_idx = it; mean_err = val; }
   }
 
-  // [MATLAB] 邊界保護 minidx=max(_,2)/maxidx=min(_,len-1) (1-indexed)
+  // [MATLAB] Boundary protection minidx=max(_,2)/maxidx=min(_,len-1) (1-indexed)
   //   0-indexed: minidx>=1, maxidx<=n-2
   minidx = std::max(minidx, 1);
   maxidx = std::min(maxidx, n - 2);
@@ -302,7 +302,7 @@ CollisionIndices AvoidanceSystem::find_collision_targets(const Eigen::VectorXd& 
 }
 
 // =====================================================================
-// run_solver_global: 呼叫內層 GD (純 Lagrangian)
+// run_solver_global: call inner GD (pure Lagrangian)
 // =====================================================================
 void AvoidanceSystem::run_solver_global(const Trajectory& traj, const std::vector<int>& targets,
                                         Eigen::MatrixXd& Xa_opt, Eigen::MatrixXd& Xb_opt,
@@ -318,7 +318,7 @@ void AvoidanceSystem::run_solver_global(const Trajectory& traj, const std::vecto
                   smooth_w_, smooth_w_H_, smooth_w_T_, smooth_w_neighbor_);
   solver.set_lag_params(lag_wd_, lag_lam0_, lag_s0_,
                         lag_tol_phys_, lag_tol_stable_, lag_max_iter_);
-  solver.set_iter_limits(lag_max_iter_);   // [NEW] 迭代上限注入 (與 ALM 對齊)
+  solver.set_iter_limits(lag_max_iter_);   // [NEW] Iteration limit injection (aligned with ALM)
   solver_log = solver.run_lag();
 
   // [MATLAB] P = size(X,1)-2; Xm = reshape(V_final(1:P*12),12,[])' (column-major)
@@ -338,7 +338,7 @@ void AvoidanceSystem::run_solver_global(const Trajectory& traj, const std::vecto
 }
 
 // =====================================================================
-// regenerate_trajectory_global: 局部 Spline 重建 + C1 邊界斜率對齊
+// regenerate_trajectory_global: local Spline reconstruction + C1 boundary slope matching
 // =====================================================================
 Trajectory AvoidanceSystem::regenerate_trajectory_global(const Trajectory& old_traj,
                                                          const Eigen::MatrixXd& Xa_opt,
@@ -351,7 +351,7 @@ Trajectory AvoidanceSystem::regenerate_trajectory_global(const Trajectory& old_t
   const int total_len = static_cast<int>(pos_all.rows());
   const int P = static_cast<int>(Xa_opt.rows());
 
-  // [MATLAB] Patch_Anchors = [Head點; 優化點(P); Tail點] ((P+2) x 12)
+  // [MATLAB] Patch_Anchors = [Head point; optimized points(P); Tail point] ((P+2) x 12)
   Eigen::MatrixXd Patch(P + 2, 12);
   Patch.row(0) = pos_all.row(targets.front());
   for (int m = 0; m < P; ++m) {
@@ -360,8 +360,8 @@ Trajectory AvoidanceSystem::regenerate_trajectory_global(const Trajectory& old_t
   }
   Patch.row(P + 1) = pos_all.row(targets.back());
 
-  // [MATLAB] 段距離 + valid_mask>1e-4 過濾重合
-  //   valid_indices = [true; valid_mask], sum(valid_indices) = 保留的 anchor 數
+  // [MATLAB] Segment distances + valid_mask>1e-4 to filter coincident points
+  //   valid_indices = [true; valid_mask], sum(valid_indices) = number of retained anchors
   std::vector<int> valid_rows; valid_rows.push_back(0);
   std::vector<double> seg_dists;
   for (int i = 1; i < P + 2; ++i) {
@@ -369,15 +369,15 @@ Trajectory AvoidanceSystem::regenerate_trajectory_global(const Trajectory& old_t
     if (d > 1e-4) { valid_rows.push_back(i); seg_dists.push_back(d); }
   }
 
-  // [MATLAB] if sum(valid_indices) < 2: 退化 (anchor 幾乎全重合)
-  //   Clean_Anchors = [Patch(1,:); Patch(end,:)] (只留頭尾)
+  // [MATLAB] if sum(valid_indices) < 2: degenerate case (almost all anchors coincide)
+  //   Clean_Anchors = [Patch(1,:); Patch(end,:)] (keep only head and tail)
   //   Clean_dist_seg = 1e-6;  t_knots = [0; 1e-6]
   Eigen::MatrixXd Clean;
   Eigen::VectorXd t_knots;
   if (static_cast<int>(valid_rows.size()) < 2) {
     Clean.resize(2, 12);
-    Clean.row(0) = Patch.row(0);          // 頭 (Patch_Anchors(1,:))
-    Clean.row(1) = Patch.row(P + 1);      // 尾 (Patch_Anchors(end,:))
+    Clean.row(0) = Patch.row(0);          // Head (Patch_Anchors(1,:))
+    Clean.row(1) = Patch.row(P + 1);      // Tail (Patch_Anchors(end,:))
     seg_dists.assign(1, 1e-6);            // Clean_dist_seg = 1e-6
     t_knots.resize(2);
     t_knots << 0.0, 1e-6;                 // [0; 1e-6]
@@ -391,7 +391,7 @@ Trajectory AvoidanceSystem::regenerate_trajectory_global(const Trajectory& old_t
     for (size_t i = 0; i < seg_dists.size(); ++i) t_knots(i+1) = t_knots(i) + seg_dists[i];
   }
 
-  // [MATLAB] n_steps_all = ceil(seg/STEP_MAX); 去尾拼接
+  // [MATLAB] n_steps_all = ceil(seg/STEP_MAX); concatenate excluding segment tails
   std::vector<int> n_steps_all;
   for (double d : seg_dists) n_steps_all.push_back(std::max(1, static_cast<int>(std::ceil(d / STEP_MAX_DEG_))));
   int T_patch = 1; for (int s : n_steps_all) T_patch += s;
@@ -402,14 +402,14 @@ Trajectory AvoidanceSystem::regenerate_trajectory_global(const Trajectory& old_t
     int len = n_steps_all[i];
     Eigen::VectorXd seg_t = Eigen::VectorXd::LinSpaced(len + 1, t_knots(i), t_knots(i+1));
     if (i < n_steps_all.size() - 1) {
-      for (int k = 0; k < len; ++k) t_query(cur + k) = seg_t(k);   // 去尾
+      for (int k = 0; k < len; ++k) t_query(cur + k) = seg_t(k);   // Exclude tail
       cur += len;
     } else {
-      for (int k = 0; k <= len; ++k) t_query(cur + k) = seg_t(k);  // 末段保尾
+      for (int k = 0; k <= len; ++k) t_query(cur + k) = seg_t(k);  // Keep tail of the last segment
     }
   }
 
-  // [MATLAB] C1 邊界斜率對齊 (接縫斜率, 防 overshoot)
+  // [MATLAB] C1 boundary slope matching (seam slopes, prevents overshoot)
   Eigen::VectorXd v_start = Eigen::VectorXd::Zero(12);
   Eigen::VectorXd v_end   = Eigen::VectorXd::Zero(12);
   if (targets.front() > 0)
@@ -420,31 +420,31 @@ Trajectory AvoidanceSystem::regenerate_trajectory_global(const Trajectory& old_t
   Eigen::MatrixXd Y = Clean.transpose();   // 12 x n_knots
   Eigen::MatrixXd Patch_Pos = clamped_cubic_spline(t_knots, Y, v_start, v_end, t_query);  // T_patch x 12
 
-  // ===== 拼接 (完全對齊 MATLAB regenerate_trajectory_global) =====
-  // [MATLAB] patch_core = Patch_Pos(2:end-1, :)  -> 去頭尾, 用「實際行數」
-  //   num_patch = size(patch_core, 1) = Patch_Pos.rows() - 2  (★關鍵: 用實際行數, 非 T_patch)
+  // ===== Concatenation (fully consistent with MATLAB regenerate_trajectory_global) =====
+  // [MATLAB] patch_core = Patch_Pos(2:end-1, :) -> omit head and tail, use actual row count
+  //   num_patch = size(patch_core, 1) = Patch_Pos.rows() - 2 (★ key: actual row count, not T_patch)
   const int patch_rows = static_cast<int>(Patch_Pos.rows());
   const int num_patch  = patch_rows - 2;
-  // [MATLAB] num_head = targets(1)  (1-indexed 位置值)
-  //   C++ targets[0] 是 0-indexed, 故 MATLAB num_head = targets[0] + 1
+  // [MATLAB] num_head = targets(1) (1-indexed position)
+  //   C++ targets[0] is 0-indexed, so MATLAB num_head = targets[0] + 1
   const int num_head = targets.front() + 1;
   // [MATLAB] num_tail = total_len - targets(end) + 1
   //   C++: total_len - (targets.back()+1) + 1 = total_len - targets.back()
   const int num_tail = total_len - targets.back();
-  // [MATLAB] T_new = num_head + num_patch + num_tail  (無額外 +1)
+  // [MATLAB] T_new = num_head + num_patch + num_tail (no extra +1)
   const int T_new = num_head + num_patch + num_tail;
 
-  // [MATLAB] 整段賦值 (Eigen 區塊操作, 對應 MATLAB final_pos(a:b,:)=...)
-  //   段3 已補 MATLAB 退化分支 (sum(valid)<2 -> 2點spline), 故此處 num_patch>=0
+  // [MATLAB] Assign entire segments (Eigen block operations, equivalent to MATLAB final_pos(a:b,:)=...)
+  //   Section 3 already handles the MATLAB degenerate branch (sum(valid)<2 -> 2-point spline), so num_patch>=0 here
   Eigen::MatrixXd final_pos(T_new, 12);
   // final_pos(1:num_head, :) = pos_all(1:num_head, :)
-  //   MATLAB 前 num_head 列 = C++ pos_all[0 .. num_head-1]
+  //   First num_head MATLAB rows = C++ pos_all[0 .. num_head-1]
   final_pos.topRows(num_head) = pos_all.topRows(num_head);
-  // final_pos(num_head+1 : num_head+num_patch, :) = patch_core (Patch_Pos 去頭尾)
+  // final_pos(num_head+1 : num_head+num_patch, :) = patch_core (Patch_Pos without head and tail)
   if (num_patch > 0)
     final_pos.middleRows(num_head, num_patch) = Patch_Pos.middleRows(1, num_patch);
   // final_pos(num_head+num_patch+1 : end, :) = pos_all(targets(end) : end, :)
-  //   MATLAB targets(end) (1-indexed) = C++ targets.back() (0-indexed) 起算, 共 num_tail 列
+  //   Start from MATLAB targets(end) (1-indexed) = C++ targets.back() (0-indexed), for num_tail rows
   final_pos.bottomRows(num_tail) = pos_all.bottomRows(num_tail);
 
   Trajectory nt;
@@ -453,18 +453,18 @@ Trajectory AvoidanceSystem::regenerate_trajectory_global(const Trajectory& old_t
   nt.posA = final_pos.leftCols(6);
   nt.posB = final_pos.rightCols(6);
 
-  // [MATLAB] targets_out: 5 anchor 在新軌跡 index
+  // [MATLAB] targets_out: indices of 5 anchors in the new trajectory
   //   if all(valid_indices) && length(n_steps_all)==4
   targets_out.clear();
   if (static_cast<int>(valid_rows.size()) == P + 2 && n_steps_all.size() == 4) {
     // [MATLAB] cum_steps = cumsum(n_steps_all);
     //   targets_out = [num_head, num_head+cum(1), num_head+cum(2), num_head+cum(3), num_head+num_patch+1]
-    //   ⚠ MATLAB num_head 是 1-indexed -> 轉 0-indexed 要 -1
+    //   ⚠ MATLAB num_head is 1-indexed -> subtract 1 to convert to 0-indexed
     int c1 = n_steps_all[0], c2 = c1 + n_steps_all[1], c3 = c2 + n_steps_all[2];
-    const int nh = num_head - 1;   // 轉回 0-indexed 基準
+    const int nh = num_head - 1;   // Convert back to 0-indexed basis
     targets_out = {nh, nh + c1, nh + c2, nh + c3, nh + num_patch + 1};
   } else {
-    // [MATLAB] 退化: round(linspace(num_head, num_head+num_patch+1, 5))
+    // [MATLAB] Degenerate case: round(linspace(num_head, num_head+num_patch+1, 5))
     std::cout << "  [Regen] anchor 重合, targets_out 用近似\n";
     const int nh = num_head - 1;
     Eigen::VectorXd lin = Eigen::VectorXd::LinSpaced(5, nh, nh + num_patch + 1);
@@ -477,13 +477,13 @@ Trajectory AvoidanceSystem::regenerate_trajectory_global(const Trajectory& old_t
 }
 
 // =====================================================================
-// run_optimization: 碰撞修復主迴圈 (含起終點前置檢查)
+// run_optimization: main collision repair loop (includes start/end point precheck)
 // =====================================================================
 void AvoidanceSystem::run_optimization()
 {
   check_collision(trajectory_ori_, path_D_ori_, is_collision_, &path_D_all_ori_);
 
-  // [MATLAB] 起終點前置檢查 (0.4 閾值 + warning+return)
+  // [MATLAB] Start/end point precheck (0.4 threshold + warning+return)
   if (path_D_ori_(0) >= danger_threshold_ + collision_tolerance_) {
     std::cout << "  [WARN] 起點姿態接近碰撞 (D=" << path_D_ori_(0) << " >= "
               << danger_threshold_ + collision_tolerance_<< "), 無法規劃\n";
@@ -532,11 +532,11 @@ void AvoidanceSystem::run_optimization()
 
     std::vector<int> targets_out;
     current = regenerate_trajectory_global(current, Xa_opt, Xb_opt, ci, targets_out);
-    // std::cout<< "  [Regenerate] 完成\n";
+    // std::cout<< "  [Regenerate] Done\n";
     check_collision(current, current_D, is_collision_);
-    // std::cout<< "  [Check Collision] 完成\n";
+    // std::cout<< "  [Check Collision] Done\n";
     refinement_history_.push_back(current_D.maxCoeff());
-    // std::cout<< "  [Record] 完成\n";
+    // std::cout<< "  [Record] Done\n";
 
     entry.traj_out = current;
     entry.path_D_max_out = current_D;
@@ -562,17 +562,17 @@ void AvoidanceSystem::run_optimization()
 }
 
 // =====================================================================
-// export_unified: 整合匯出 [NEW] (= 舊四匯出器去重重組, 對外唯一入口)
-//   目錄: <prefix>/<unix秒>_<SOLVER>/  (每次規劃一個子目錄)
-//   level 0: 完全不匯出 (總開關)
-//   level 1 (論文標配 6 檔): meta / summary / inner / danger_final /
+// export_unified: unified export [NEW] (= four old exporters deduplicated and reorganized, sole public entry point)
+//   Directory: <prefix>/<unix seconds>_<SOLVER>/ (one subdirectory per planning request)
+//   level 0: no export (master switch)
+//   level 1 (6 standard paper files): meta / summary / inner / danger_final /
 //                            danger_rounds / targets
-//   level 2 (深掘 +3 檔):    constraints_all / path_original / path_evolution
-//   長表設計: 「每輪一檔」改為「round 欄長表」, 檔案數固定不隨輪數膨脹
+//   level 2 (3 additional in-depth files): constraints_all / path_original / path_evolution
+//   Long-table design: replace one file per round with a long table containing a round column, keeping the file count fixed
 // =====================================================================
 void AvoidanceSystem::export_unified(const std::string& prefix, int level) const
 {
-  if (level <= 0) { return; }   // [NEW] level 0 = 完全不記錄 (總開關, 不用清 prefix)
+  if (level <= 0) { return; }   // [NEW] level 0 = no logging (master switch; no need to clear prefix)
 
   const char* SOLVER_NAME = "GD";
   const std::string dir = prefix + "/" +
@@ -582,7 +582,7 @@ void AvoidanceSystem::export_unified(const std::string& prefix, int level) const
   const int n_outer = static_cast<int>(iter_log_.size());
   const double NaN = std::nan("");
 
-  // ---- 1. meta.csv: 參數快照 (key,value 直欄; solver 名在目錄名) ----
+  // ---- 1. meta.csv: parameter snapshot (key,value columns; solver name in directory name) ----
   {
     std::vector<std::string> keys = {
       "danger_threshold","collision_tolerance","fix_tolerance","max_refinement_iter",
@@ -602,12 +602,12 @@ void AvoidanceSystem::export_unified(const std::string& prefix, int level) const
     write_csv_labeled(dir + "/meta.csv", {"key","value"}, keys, V);
   }
 
-  // ---- 2. summary.csv: 每輪計分板 (純 Lagrangian; 每輪取末迭代值) ----
+  // ---- 2. summary.csv: scoreboard per round (pure Lagrangian; final iteration values for each round) ----
   {
     Eigen::MatrixXd S(n_outer, 14);
     for (int k = 0; k < n_outer; ++k) {
       const SolverLog& lg = iter_log_[k].solver_log;
-      const int idx = std::max(1, lg.total_iter) - 1;   // 末迭代 (0-indexed)
+      const int idx = std::max(1, lg.total_iter) - 1;   // Final iteration (0-indexed)
       auto last = [&](const std::vector<double>& v){ return v.empty() ? 0.0 : v[idx]; };
       S(k,0)  = k + 1;
       S(k,1)  = lg.total_iter;
@@ -620,17 +620,17 @@ void AvoidanceSystem::export_unified(const std::string& prefix, int level) const
       S(k,8)  = last(lg.fa_history);
       S(k,9)  = last(lg.fb_history);
       S(k,10) = last(lg.penalty_history);
-      S(k,11) = last(lg.G_norm_history);   // 末步 ‖G‖ (鞍點不收斂, 供觀察)
-      S(k,12) = last(lg.r_stat_history);   // 末步 stationarity 殘差
-      S(k,13) = last(lg.kkt_history);      // 末步 combined KKT
+      S(k,11) = last(lg.G_norm_history);   // Final-step ‖G‖ (does not converge at saddle point; for monitoring)
+      S(k,12) = last(lg.r_stat_history);   // Final-step stationarity residual
+      S(k,13) = last(lg.kkt_history);      // Final-step combined KKT
     }
     write_csv(dir + "/summary.csv",
       {"round","total_iter","conv_iter","diverge_iter","maxD_final","time_ms",
        "L","f","f_a","f_b","penalty","final_G_norm","final_r_stat","final_kkt"}, S);
   }
 
-  // ---- 3. inner.csv: 逐迭代完整軌跡 (純 Lagrangian; 含成本拆解 + KKT 殘差 + λ/S) ----
-  //   ⚠ 純 Lagrangian 為單一主迴圈 (無 ALM 的內/外兩層), 此處 step = 主迴圈迭代
+  // ---- 3. inner.csv: complete per-iteration trace (pure Lagrangian; includes cost breakdown + KKT residuals + λ/S) ----
+  //   ⚠ Pure Lagrangian has a single main loop (no ALM inner/outer layers); step here = main-loop iteration
   {
     int total = 0;
     for (const auto& e : iter_log_) total += e.solver_log.total_iter;
@@ -670,7 +670,7 @@ void AvoidanceSystem::export_unified(const std::string& prefix, int level) const
        "lam_max","lam_min","S_max","S_min"}, I);
   }
 
-  // ---- 4. danger_final.csv: 初始 vs 最終 MaxD 對照 (= 舊 #1) ----
+  // ---- 4. danger_final.csv: initial vs final MaxD comparison (= old #1) ----
   {
     const int To = static_cast<int>(trajectory_ori_.time.size());
     const int Tp = static_cast<int>(trajectory_opt_.time.size());
@@ -682,7 +682,7 @@ void AvoidanceSystem::export_unified(const std::string& prefix, int level) const
       {"Step_Original","MaxD_Original","Step_Optimized","MaxD_Optimized"}, M);
   }
 
-  // ---- 5. danger_rounds.csv: 長表 round|step|MaxD_in|MaxD_out (取代每輪一檔) ----
+  // ---- 5. danger_rounds.csv: long table round|step|MaxD_in|MaxD_out (replaces one file per round) ----
   {
     int rows = 0;
     for (const auto& e : iter_log_)
@@ -705,7 +705,7 @@ void AvoidanceSystem::export_unified(const std::string& prefix, int level) const
     write_csv(dir + "/danger_rounds.csv", {"round","step","MaxD_in","MaxD_out"}, D);
   }
 
-  // ---- 6. targets.csv: 長表 5 特徵點 x 每輪 (索引 + D 值 + in/out 關節角) ----
+  // ---- 6. targets.csv: long table of 5 characteristic points per round (indices + D values + in/out joint angles) ----
   if (n_outer > 0) {
     std::vector<std::string> hdr = {"Pt","round","idx_in","D_in","idx_out","D_out"};
     const char* pre[4] = {"Ain","Bin","Aout","Bout"};
@@ -733,9 +733,9 @@ void AvoidanceSystem::export_unified(const std::string& prefix, int level) const
     write_csv_labeled(dir + "/targets.csv", hdr, labels, T);
   }
 
-  // ===== level 2: 深掘三檔 =====
+  // ===== level 2: three in-depth files =====
   if (level >= 2) {
-    // ---- 7. constraints_all.csv: 全約束大頭 (只此一份) ----
+    // ---- 7. constraints_all.csv: large full-constraint table (only one copy) ----
     {
       const int Dn = static_cast<int>(path_D_all_ori_.cols());
       Eigen::MatrixXd A(path_D_all_ori_.rows(), Dn + 1);
@@ -755,7 +755,7 @@ void AvoidanceSystem::export_unified(const std::string& prefix, int level) const
       write_csv(dir + "/path_original.csv",
         {"Step","A1","A2","A3","A4","A5","A6","B1","B2","B3","B4","B5","B6"}, P);
     }
-    // ---- 9. path_evolution.csv: 長表 round|step|A1..B6 (取代每輪 Path_RoundK) ----
+    // ---- 9. path_evolution.csv: long table round|step|A1..B6 (replaces per-round Path_RoundK) ----
     {
       int rows = 0;
       for (const auto& e : iter_log_) rows += static_cast<int>(e.traj_out.time.size());

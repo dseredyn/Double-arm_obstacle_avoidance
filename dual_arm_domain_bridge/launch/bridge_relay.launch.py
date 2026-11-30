@@ -1,13 +1,13 @@
-# Plan B 整層橋一鍵啟動: 端點透明轉送
-# 內容 = 上行橋(必跑) + 端點透明轉送(下行)
+# Plan B one-click startup of the entire bridge layer: transparent endpoint relay
+# Contents = uplink bridge (required) + transparent endpoint relay (downlink)
 #
-# 用法:
+# Usage:
 #   ros2 launch dual_arm_domain_bridge bridge_relay.launch.py
 #   ros2 launch dual_arm_domain_bridge bridge_relay.launch.py host_domain:=10 arm_a_domain:=20 arm_b_domain:=30
 #
-# 注意:
-#   - 兩支程式內部用 set_domain_id() 明碼指定 domain（CLI 位置參數）,
-#     「不吃」這個終端的 ROS_DOMAIN_ID 環境變數 — 改編號只改這裡的參數即可
+# Notes:
+#   - Both programs explicitly specify domains using set_domain_id() (positional CLI arguments),
+#     ignoring the terminal's ROS_DOMAIN_ID environment variable — change domain IDs only through these arguments
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
@@ -31,7 +31,7 @@ def generate_launch_description():
             "arm_b_domain", default_value="30",
             description="B 臂(RA605-710, small_)原廠系統所在 domain"),
 
-        # 上行橋: D_armA/D_armB 的 /joint_states → 加前綴合併 → D_host /joint_states
+        # Uplink bridge: /joint_states from D_armA/D_armB → prefix and merge → D_host /joint_states
         Node(
             package="dual_arm_domain_bridge",
             executable="joint_state_uplink_bridge",
@@ -40,7 +40,7 @@ def generate_launch_description():
             arguments=[host_domain, arm_a_domain, arm_b_domain],
         ),
 
-        # 下行(方案 C): 五端點透明轉送 — RViz 原生 Execute/Stop 可用, 失敗語意=直連
+        # Downlink (option C): transparent relay of five endpoints — native RViz Execute/Stop available; failure semantics match direct connection
         Node(
             package="dual_arm_domain_bridge",
             executable="trajectory_downlink_endpoint_relay",

@@ -1,8 +1,8 @@
 // =====================================================================
-// data_io.hpp — CSV 寫入工具 (純 std, 零依賴)
+// data_io.hpp — CSV writing utilities (standard library only, no dependencies)
 // =====================================================================
-//   多 sheet 用多檔對應 (MATLAB writecell 'Sheet' -> 各別 .csv)
-//   只寫入, 不讀取 (waypoints 由呼叫端直接給)
+//   Multiple sheets map to multiple files (MATLAB writecell 'Sheet' -> individual .csv files)
+//   Write only, no reading (waypoints provided directly by caller)
 // =====================================================================
 #ifndef DUAL_ARM_AVOIDANCE_PLANNER_DATA_IO_HPP
 #define DUAL_ARM_AVOIDANCE_PLANNER_DATA_IO_HPP
@@ -14,16 +14,16 @@
 namespace dual_arm_alm_cg_planner
 {
 
-// 寫一個矩陣到 CSV (含表頭)
-//   header: 欄名 (長度需 = mat.cols(); 空則不寫表頭)
-//   mat:    資料 (每列一筆)
+// Write a matrix to CSV (with header)
+//   header: column names (length must equal mat.cols(); empty means no header)
+//   mat: data (one record per row)
 void write_csv(const std::string& path,
                const std::vector<std::string>& header,
                const Eigen::MatrixXd& mat);
 
-// 寫「混合表頭 + 字串首欄 + 數值」的 CSV (給 Targets 表這種首欄是 Pt 名稱用)
-//   row_labels: 每列的首欄字串 (長度 = mat.rows())
-//   header:     欄名 (含首欄, 長度 = mat.cols()+1)
+// Write CSV with mixed header, string first column and numeric values (e.g. Targets table with Pt names in first column)
+//   row_labels: first-column string for each row (length = mat.rows())
+//   header: column names (including first column, length = mat.cols()+1)
 void write_csv_labeled(const std::string& path,
                        const std::vector<std::string>& header,
                        const std::vector<std::string>& row_labels,

@@ -1,8 +1,8 @@
 // =====================================================================
-// planner_manager.cpp — MoveIt2 插件實作
+// planner_manager.cpp — MoveIt2 plugin implementation
 // =====================================================================
 #include "dual_arm_alm_newton_planner/planner_manager.hpp"
-#include <exception>   // [REVISE] 匯出 try/catch
+#include <exception>   // [REVISE] Export try/catch
 
 #include <pluginlib/class_list_macros.hpp>
 #include <moveit/trajectory_processing/time_optimal_trajectory_generation.h>
@@ -13,20 +13,20 @@ namespace dual_arm_alm_newton_planner
 {
 
 // =====================================================================
-// PlanningContext::solve — 主規劃流程
+// PlanningContext::solve — main planning workflow
 // =====================================================================
 void DualArmPlanningContext::solve(planning_interface::MotionPlanResponse& res)
 {
-  // 1. 計時
+  // 1. Start timing
   auto start_time = std::chrono::steady_clock::now();
 
-  // 2. 檢查 goal constraints 有效性
+  // 2. Check validity of goal constraints
   if (request_.goal_constraints.empty() ||
       request_.goal_constraints[0].joint_constraints.empty()) {
     res.error_code.val = moveit_msgs::msg::MoveItErrorCodes::INVALID_GOAL_CONSTRAINTS;
   }
 
-  // 3. 從 MoveIt 提取起點/終點
+  // 3. Extract start/end points from MoveIt
   moveit::core::RobotState start_state = planning_scene_->getCurrentState();
   moveit::core::robotStateMsgToRobotState(request_.start_state, start_state);
   moveit::core::RobotState goal_state(start_state);
@@ -34,8 +34,8 @@ void DualArmPlanningContext::solve(planning_interface::MotionPlanResponse& res)
     goal_state.setJointPositions(jc.joint_name, &jc.position);
   goal_state.update();
 
-  // 4. 轉成 Eigen 矩陣 (⚠ MoveIt 用 radian, 演算法用 degree)
-  //    關節名前綴由 yaml 參數 joint_prefix_A/B 決定 (依 SRDF)
+  // 4. Convert to Eigen matrices (⚠ MoveIt uses radians, algorithm uses degrees)
+  //    Joint name prefixes determined by YAML parameters joint_prefix_A/B (according to SRDF)
   Eigen::MatrixXd A_wp(2, 6), B_wp(2, 6);
   for (int j = 0; j < 6; ++j) {
     const std::string jA = joint_prefix_A_ + std::to_string(j + 1);
@@ -46,20 +46,20 @@ void DualArmPlanningContext::solve(planning_interface::MotionPlanResponse& res)
     B_wp(1, j) = goal_state.getJointPositions(jB)[0]  * 180.0 / M_PI;
   }
 
-  // 5. 呼叫避障系統 (核心庫) — 傳入全部 yaml 可調參數
+  // 5. Call avoidance system (core library) — pass all YAML-adjustable parameters
   AvoidanceSystem optimizer(A_wp, B_wp, path_weight_, danger_threshold_,
                             collision_tolerance_, fix_tolerance_, max_refinement_iter_,
                             smooth_w_, smooth_w_H_, smooth_w_T_, smooth_w_neighbor_);
   optimizer.set_alm_params(alm_mu0_, alm_c0_, alm_c_max_,
-                           alm_beta_c_, alm_gamma_v_);   // [NEW] yaml → ALM 參數注入
-  optimizer.set_alm_iters(alm_k_outer_, alm_k_inner_);   // [NEW] yaml → 迭代上限注入
+                           alm_beta_c_, alm_gamma_v_);   // [NEW] YAML → ALM parameter injection
+  optimizer.set_alm_iters(alm_k_outer_, alm_k_inner_);   // [NEW] YAML → iteration limit injection
   optimizer.run_optimization();
 
-  // [NEW] CSV 匯出工具 (export_csv_prefix 非空才動作)
-  //   ⚠ 刻意安排在「純路徑規劃時間」計時區之外呼叫 — 磁碟 I/O 不污染對比數據
+  // [NEW] CSV export utility (runs only when export_csv_prefix is nonempty)
+  //   ⚠ Deliberately called outside pure path-planning timing region — disk I/O does not contaminate comparison data
   auto export_csv_if_enabled = [&]() {
     if (export_csv_prefix_.empty()) { return; }
-    // [REVISE] 整合匯出包 try/catch: 匯出是診斷副作用, 失敗(如權限/磁碟)只警告, 絕不擊落規劃
+    // [REVISE] Wrap unified export in try/catch: export is a diagnostic side effect; failures (permissions/disk) only warn, never abort planning
     try {
       optimizer.export_unified(export_csv_prefix_, export_level_);
     } catch (const std::exception& e) {
@@ -69,12 +69,12 @@ void DualArmPlanningContext::solve(planning_interface::MotionPlanResponse& res)
   };
 
   if (optimizer.has_collision()) {
-    export_csv_if_enabled();   // [NEW] 失敗也匯出 (除錯素材; 失敗路徑無計時語意)
+    export_csv_if_enabled();   // [NEW] Export failures too (debugging material; timing is not meaningful for failed paths)
     res.error_code.val = moveit_msgs::msg::MoveItErrorCodes::PLANNING_FAILED;
   }
 
-  // 6. 結果轉回 RobotTrajectory (⚠ degree -> radian)
-  //    先暫填等間隔時間 (稍後依 time_optimal 重新參數化)
+  // 6. Convert result back to RobotTrajectory (⚠ degrees -> radians)
+  //    Temporarily assign uniform time intervals (reparameterized later according to time_optimal)
   auto trajectory = std::make_shared<robot_trajectory::RobotTrajectory>(
       start_state.getRobotModel(), getGroupName());
   const Trajectory& opt = optimizer.get_optimized_trajectory();
@@ -89,21 +89,21 @@ void DualArmPlanningContext::solve(planning_interface::MotionPlanResponse& res)
       wp.setJointPositions(jB, &rad_B);
     }
     wp.update();
-    trajectory->addSuffixWayPoint(wp, 0.1);   // 暫填, 下面會重設
+    trajectory->addSuffixWayPoint(wp, 0.1);   // Temporary value, reset below
   }
 
-  // 7. 記錄純路徑規劃時間 (只含避障 run_optimization + 軌跡轉換, 不含時間參數化)
+  // 7. Record pure path-planning time (avoidance run_optimization + trajectory conversion only, excluding time parameterization)
   auto plan_end = std::chrono::steady_clock::now();
   const double pure_plan_time = std::chrono::duration<double>(plan_end - start_time).count();
   std::cout << "\n[純路徑規劃時間] " << pure_plan_time << " 秒 (僅避障)\n";
 
-  export_csv_if_enabled();   // [NEW] 計時結束後才寫盤 — 規劃時間數據保持乾淨
+  export_csv_if_enabled();   // [NEW] Write to disk only after timing ends — keep planning-time data clean
 
-  // 8. 時間參數化 (在插件內處理; yaml 已移除 TOTG adapter, 避免重複)
+  // 8. Time parameterization (handled inside plugin; TOTG adapter removed from YAML to avoid duplication)
   const int n_wp = static_cast<int>(trajectory->getWayPointCount());
   if (time_optimal_) {
-    // ===== TOTG: 時間最佳化參數化 (依速度/加速度限制算時間戳) =====
-    //   讀 RViz / MotionPlanRequest 的 scaling (滑桿), 預設/異常時用 1.0
+    // ===== TOTG: time-optimal parameterization (compute timestamps from velocity/acceleration limits) =====
+    //   Read scaling from RViz / MotionPlanRequest (sliders), use 1.0 for default/invalid values
     double vel_scale = request_.max_velocity_scaling_factor;
     double acc_scale = request_.max_acceleration_scaling_factor;
     if (vel_scale <= 0.0 || vel_scale > 1.0) vel_scale = 1.0;
@@ -120,20 +120,20 @@ void DualArmPlanningContext::solve(planning_interface::MotionPlanResponse& res)
                 << vel_scale << ", acc_scale=" << acc_scale << ")\n";
     }
   } else {
-    // ===== 自訂等間隔: dt = path_total_time/(n-1), 但不小於 min_time_interval =====
+    // ===== Custom uniform intervals: dt = path_total_time/(n-1), but not below min_time_interval =====
     double dt = (n_wp > 1) ? (path_total_time_ / (n_wp - 1)) : min_time_interval_;
-    if (dt < min_time_interval_) dt = min_time_interval_;   // 受最小間隔保護
+    if (dt < min_time_interval_) dt = min_time_interval_;   // Protected by minimum interval
     for (int i = 1; i < n_wp; ++i)
       trajectory->setWayPointDurationFromPrevious(i, dt);
     std::cout << "  [時間參數化] 等間隔 dt=" << dt << " 秒 (time_optimal=false, "
               << "目標總時間=" << path_total_time_ << ", 最小間隔=" << min_time_interval_ << ")\n";
   }
 
-  // 9. 顯示軌跡時長 (時間參數化後的真實執行總時長, getDuration)
+  // 9. Display trajectory duration (actual total execution duration after time parameterization, getDuration)
   const double traj_duration = trajectory->getDuration();
   std::cout << "[軌跡時長] " << traj_duration << " 秒 (" << n_wp << " 點, 機器人執行用)\n";
 
-  // 10. 軌跡規劃時長 = 純路徑規劃 + 時間參數化計算耗時 (電腦計算總時間)
+  // 10. Trajectory planning duration = pure path planning + time parameterization computation time (total computation time)
   auto end_time = std::chrono::steady_clock::now();
   const double total_plan_time = std::chrono::duration<double>(end_time - start_time).count();
   std::cout << "[軌跡規劃時長] " << total_plan_time
@@ -142,10 +142,10 @@ void DualArmPlanningContext::solve(planning_interface::MotionPlanResponse& res)
 
   res.trajectory = trajectory;
   res.error_code.val = moveit_msgs::msg::MoveItErrorCodes::SUCCESS;
-  res.planning_time = total_plan_time;   // 回報含時間參數化的總規劃時間
+  res.planning_time = total_plan_time;   // Report total planning time including time parameterization
 }
 
-// DetailedResponse 委託 (舊版模式)
+// DetailedResponse delegation (legacy mode)
 void DualArmPlanningContext::solve(planning_interface::MotionPlanDetailedResponse& res)
 {
   planning_interface::MotionPlanResponse normal_res;
@@ -169,7 +169,7 @@ bool DualArmAlmNewtonPlannerManager::initialize(const moveit::core::RobotModelCo
   node_                = node;
   parameter_namespace_ = parameter_namespace;
 
-  load_parameters();   // 啟動時讀一次 (之後每次 getPlanningContext 會再重讀)
+  load_parameters();   // Read once at startup (reread on each getPlanningContext thereafter)
 
   RCLCPP_INFO(node_->get_logger(),
       "DualArmAvoidancePlanner initialized (path_weight=%.2f, danger_threshold=%.2f, "
@@ -179,7 +179,7 @@ bool DualArmAlmNewtonPlannerManager::initialize(const moveit::core::RobotModelCo
   return true;
 }
 
-// 從參數伺服器重讀所有參數 (yaml/rqt 改了下次規劃即生效)
+// Reread all parameters from parameter server (YAML/rqt changes apply to next planning request)
 void DualArmAlmNewtonPlannerManager::load_parameters() const
 {
   const std::string ns = parameter_namespace_.empty() ? "" : (parameter_namespace_ + ".");
@@ -199,7 +199,7 @@ void DualArmAlmNewtonPlannerManager::load_parameters() const
   node_->get_parameter_or(ns + "min_time_interval",   min_time_interval_,   0.05);
   node_->get_parameter_or(ns + "export_csv_prefix",   export_csv_prefix_,   std::string("./alm_data"));   // [NEW]
   node_->get_parameter_or(ns + "export_level",        export_level_,        0);                 // [NEW]
-  node_->get_parameter_or(ns + "alm_mu0",             alm_mu0_,             10.0);              // [NEW] ALM 六參數
+  node_->get_parameter_or(ns + "alm_mu0",             alm_mu0_,             10.0);              // [NEW] Six ALM parameters
   node_->get_parameter_or(ns + "alm_c0",              alm_c0_,              5.0);
   node_->get_parameter_or(ns + "alm_c_max",           alm_c_max_,           2000.0);
   node_->get_parameter_or(ns + "alm_beta_c",          alm_beta_c_,          2.0);
@@ -217,7 +217,7 @@ void DualArmAlmNewtonPlannerManager::getPlanningAlgorithms(std::vector<std::stri
 void DualArmAlmNewtonPlannerManager::setPlannerConfigurations(
     const planning_interface::PlannerConfigurationMap& /*pcs*/)
 {
-  // 本規劃器無額外 per-config 設定; 參數已在 initialize 讀入
+  // No additional per-config settings for this planner; parameters read in initialize
 }
 
 planning_interface::PlanningContextPtr DualArmAlmNewtonPlannerManager::getPlanningContext(
@@ -231,7 +231,7 @@ planning_interface::PlanningContextPtr DualArmAlmNewtonPlannerManager::getPlanni
     return planning_interface::PlanningContextPtr();
   }
 
-  // 每次規劃前重讀參數 (讓 yaml/rqt 動態調整生效, 不用重啟 move_group)
+  // Reread parameters before each planning request (dynamic YAML/rqt adjustments without restarting move_group)
   load_parameters();
 
   auto context = std::make_shared<DualArmPlanningContext>(
@@ -254,7 +254,7 @@ planning_interface::PlanningContextPtr DualArmAlmNewtonPlannerManager::getPlanni
   context->min_time_interval_   = min_time_interval_;
   context->export_csv_prefix_   = export_csv_prefix_;   // [NEW]
   context->export_level_        = export_level_;        // [NEW]
-  context->alm_mu0_  = alm_mu0_;  context->alm_c0_     = alm_c0_;      // [NEW] ALM 六參數
+  context->alm_mu0_  = alm_mu0_;  context->alm_c0_     = alm_c0_;      // [NEW] Six ALM parameters
   context->alm_c_max_ = alm_c_max_;
   context->alm_beta_c_ = alm_beta_c_; context->alm_gamma_v_ = alm_gamma_v_;
   context->alm_k_outer_ = alm_k_outer_; context->alm_k_inner_ = alm_k_inner_;
@@ -266,7 +266,7 @@ planning_interface::PlanningContextPtr DualArmAlmNewtonPlannerManager::getPlanni
 bool DualArmAlmNewtonPlannerManager::canServiceRequest(
     const planning_interface::MotionPlanRequest& req) const
 {
-  // 只服務有 joint goal constraints 的請求
+  // Only handle requests with joint goal constraints
   return !req.goal_constraints.empty() &&
          !req.goal_constraints[0].joint_constraints.empty();
 }
@@ -274,7 +274,7 @@ bool DualArmAlmNewtonPlannerManager::canServiceRequest(
 }  // namespace dual_arm_alm_newton_planner
 
 // =====================================================================
-// pluginlib 註冊 (MoveIt 透過這個找到插件)
+// pluginlib registration (MoveIt discovers the plugin through this)
 // =====================================================================
 PLUGINLIB_EXPORT_CLASS(
     dual_arm_alm_newton_planner::DualArmAlmNewtonPlannerManager,

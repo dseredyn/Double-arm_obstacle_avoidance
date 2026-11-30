@@ -1,5 +1,5 @@
-# Dual-Arm Avoidance Planner (ALM + Newton) 參數
-#   改 yaml 後重啟 move_group 生效, 不用重編
+# Dual-Arm Avoidance Planner (ALM + Newton) parameters
+#   Restart move_group after editing YAML; no recompilation required
 planning_plugin: 'dual_arm_alm_newton_planner/DualArmAlmNewtonPlannerManager'
 request_adapters: >-
   default_planner_request_adapters/FixWorkspaceBounds
@@ -7,46 +7,46 @@ request_adapters: >-
   default_planner_request_adapters/FixStartStateCollision
   default_planner_request_adapters/FixStartStatePathConstraints
 
-# ===== 常調參數 =====
-path_weight: 0.5            # A/B 臂成本權重 pw*fA+(1-pw)*fB, 範圍 [0,1]
-                            #   越大: RA610-1476-GC2(big_arm) 的避讓幅度越小, RA605-710-GC2(small_arm) 的避讓幅度越大
-                            #   越小: RA610-1476-GC2(big_arm) 的避讓幅度越大, RA605-710-GC2(small_arm) 的避讓幅度越小
-danger_threshold: 0.35       # 危險因子閾值; 此值 + collision_tolerance = 碰撞邊界(0.5), 兩者之和不得超過 0.5 (超過會漏判真碰撞)
-collision_tolerance: 0.15    # 碰撞判定緩衝帶 (此值 = 碰撞邊界(0.5) - danger_threshold)
-fix_tolerance: 0.1          # find_targets 的 前後餘隙 比例
-max_refinement_iter: 15     # 外層修復最多輪數
+# ===== Frequently adjusted parameters =====
+path_weight: 0.5            # Arm A/B cost weight pw*fA+(1-pw)*fB, range [0,1]
+                            #   Higher: RA610-1476-GC2(big_arm) avoids less, RA605-710-GC2(small_arm) avoids more
+                            #   Lower: RA610-1476-GC2(big_arm) avoids more, RA605-710-GC2(small_arm) avoids less
+danger_threshold: 0.35       # Danger factor threshold; this value + collision_tolerance = collision boundary (0.5); their sum must not exceed 0.5 (otherwise real collisions may be missed)
+collision_tolerance: 0.15    # Collision detection buffer (this value = collision boundary (0.5) - danger_threshold)
+fix_tolerance: 0.1          # Ratio of margins before and after the targets in find_targets
+max_refinement_iter: 15     # Maximum number of outer repair rounds
 
-# ===== 軌跡平滑權重 =====   # 平滑權重越大路徑越平滑
-smooth_w: 0.3               # 與原始組態距離(||Xm-Xm^ori||^2)的原始權重
-smooth_w_H: 1.0             # 第一關節組態與 Head 端距離(||X1-XH||^2)的平滑權重(建議與 smooth_w_T、smooth_w_neighbor一樣)
-smooth_w_T: 1.0             # 第三關節組態與 Tail 端距離(||X3-XT||^2)的平滑權重(建議與 smooth_w_H、smooth_w_neighbor一樣)
-smooth_w_neighbor: 1.0      # 相鄰兩組態距離(||X_m+1-X_m||^2)的平滑權重(建議與 smooth_w_H、smooth_w_T一樣)
+# ===== Trajectory smoothing weights =====   # Higher smoothing weights yield a smoother path
+smooth_w: 0.3               # Weight for distance from the original configuration (||Xm-Xm^ori||^2)
+smooth_w_H: 1.0             # Smoothing weight for distance between the first joint configuration and Head (||X1-XH||^2) (recommended: same as smooth_w_T and smooth_w_neighbor)
+smooth_w_T: 1.0             # Smoothing weight for distance between the third joint configuration and Tail (||X3-XT||^2) (recommended: same as smooth_w_H and smooth_w_neighbor)
+smooth_w_neighbor: 1.0      # Smoothing weight for distance between adjacent configurations (||X_m+1-X_m||^2) (recommended: same as smooth_w_H and smooth_w_T)
 
-# ===== ALM 參數 [NEW] (初始值標注於各行; 路徑發散時的調整旋鈕) =====
-#   調整指引 (三種情況):
-#     發散 (數值爆掉)            → 先降 alm_beta_c, 再降 alm_c_max, 再動 alm_c0
-#     來不及收斂 (外層圈數用完)  → 提高 alm_k_outer
-#     一直無法收斂 (卡住不動)    → 先調高 alm_beta_c, 再調高 alm_c_max
-#   判斷方式: 發散=警告/‖G‖爆大; 來不及=跑滿圈但 maxD 有在降; 卡住=maxD 不動且 c 已頂 c_max
-alm_mu0: 10.0                  # 乘子 warm-start 初值 (原始值 10); 無上界
-alm_c0: 5.0                    # 罰參數初值 (原始值 5); ⚠ 勿超過 alm_c_max
-alm_c_max: 2000.0              # 罰參數上限 (三 solver 統一為 2000); 大=壓得下深碰撞, 小=安全但可能卡住; ⚠ 不宜過大: c 越大罰項 Hessian 越主導 → H 條件數惡化 → LDLT 解出的牛頓方向失準
-alm_gamma_v: 0.5               # 放大觸發比 ||V_k|| > gamma_v*||V_k-1|| (原始值 0.5, 須在 0~1); 小=c 長得快, 接近1=長得慢
-alm_beta_c: 2.0                # 罰參數放大係數 c <- beta_c*c (三 solver 統一為 2; 須 > 1); 大=快但易發散, 接近1=穩但慢; ⚠ 不宜過大: c 放大過快會提早推高條件數, Newton 建議溫和排程
-alm_k_outer: 50                # 外層 ALM 最大圈數; 不夠會來不及收斂
-alm_k_inner: 200               # 內層最大迭代; 不足時子問題粗解拖累外層
+# ===== ALM parameters [NEW] (initial values noted on each line; tuning knobs for path divergence) =====
+#   Tuning guidelines (three cases):
+#     Divergence (numerical blowup) → first reduce alm_beta_c, then alm_c_max, then adjust alm_c0
+#     Insufficient time to converge (outer iterations exhausted) → increase alm_k_outer
+#     Persistent failure to converge (stalled) → first increase alm_beta_c, then alm_c_max
+#   Diagnosis: divergence = warning/huge ‖G‖; insufficient iterations = limit reached but maxD decreasing; stalled = maxD unchanged and c at c_max
+alm_mu0: 10.0                  # Initial multiplier warm-start value (original: 10); no upper bound
+alm_c0: 5.0                    # Initial penalty parameter (original: 5); ⚠ do not exceed alm_c_max
+alm_c_max: 2000.0              # Penalty upper bound (2000 for all three solvers); high = resolves deep collisions, low = safer but may stall; ⚠ avoid excessive values: larger c makes the penalty Hessian dominate → H becomes ill-conditioned → LDLT Newton direction loses accuracy
+alm_gamma_v: 0.5               # Increase trigger ratio ||V_k|| > gamma_v*||V_k-1|| (original: 0.5, must be between 0 and 1); low = c grows fast, near 1 = slow growth
+alm_beta_c: 2.0                # Penalty growth factor c <- beta_c*c (2 for all three solvers; must be > 1); high = fast but prone to divergence, near 1 = stable but slow; ⚠ avoid excessive values: fast c growth raises the condition number early; mild scheduling recommended for Newton
+alm_k_outer: 50                # Maximum outer ALM iterations; too few may prevent convergence
+alm_k_inner: 200               # Maximum inner iterations; too few yield coarse subproblem solutions that hinder the outer loop
 
-# ===== 關節名前綴 (依 SRDF 調整) =====
-joint_prefix_A: "big_joint_"      # A 臂 (RA610): big_joint_1 ~ big_joint_6
-joint_prefix_B: "small_joint_"    # B 臂 (RA605): small_joint_1 ~ small_joint_6
+# ===== Joint name prefixes (adjust according to SRDF) =====
+joint_prefix_A: "big_joint_"      # Arm A (RA610): big_joint_1 ~ big_joint_6
+joint_prefix_B: "small_joint_"    # Arm B (RA605): small_joint_1 ~ small_joint_6
 
-# ===== 時間參數化 (在插件內處理) =====
-time_optimal: true          # true=TOTG 時間最佳化; false=自訂等間隔
-path_total_time: 20.0        # (time_optimal=false 時) 目標軌跡總時間 (秒)
-min_time_interval: 0.05     # (time_optimal=false 時) 每點最小時間間隔 (秒)
+# ===== Time parameterization (handled within the plugin) =====
+time_optimal: true          # true = TOTG time optimization; false = custom uniform intervals
+path_total_time: 20.0        # (when time_optimal=false) target total trajectory duration (seconds)
+min_time_interval: 0.05     # (when time_optimal=false) minimum time interval per point (seconds)
 
-# ===== 診斷輸出 (預設全關) =====
-export_csv_prefix: "./alm_data"   # 匯出根目錄: <prefix>/<unix秒>_Newton/ (export_level=0 時不匯出)
-export_level: 0             # 0=完全不匯出(總開關)
-                            # 1=標配 6 檔 (meta/summary/inner/danger_final/danger_rounds/targets)
-                            # 2=完整 9 檔 (+constraints_all/path_original/path_evolution)
+# ===== Diagnostic output (all disabled by default) =====
+export_csv_prefix: "./alm_data"   # Export root directory: <prefix>/<unix seconds>_Newton/ (no export when export_level=0)
+export_level: 0             # 0 = no export (master switch)
+                            # 1 = standard 6 files (meta/summary/inner/danger_final/danger_rounds/targets)
+                            # 2 = all 9 files (+constraints_all/path_original/path_evolution)

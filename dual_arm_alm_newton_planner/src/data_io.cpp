@@ -1,17 +1,17 @@
 // =====================================================================
-// data_io.cpp — CSV 寫入工具實作
+// data_io.cpp — CSV writing utility implementation
 // =====================================================================
 #include "dual_arm_alm_newton_planner/data_io.hpp"
 
 #include <fstream>
 #include <iostream>
 #include <iomanip>
-#include <filesystem>   // C++17: 自動建立父資料夾
+#include <filesystem>   // C++17: automatically create parent directories
 
 namespace dual_arm_alm_newton_planner
 {
 
-// 寫檔前確保父資料夾存在 (path 含資料夾時自動 mkdir -p)
+// Ensure parent directory exists before writing (automatically mkdir -p if path contains directories)
 static void ensure_parent_dir(const std::string& path)
 {
   try {
